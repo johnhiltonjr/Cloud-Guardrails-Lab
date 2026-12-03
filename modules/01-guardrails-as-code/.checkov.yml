@@ -1,0 +1,17 @@
+# Harbor & Pine Insurance
+# Module 01 - Guardrails as Code
+# Static Analysis Security Configuration
+#
+# Control mapping:
+# C-02: CKV_AZURE_59
+#
+# Required runtime environment:
+# CKV_PARSE_ERROR_FAIL=true
+
+framework:
+  - terraform
+
+check:
+  - CKV_AZURE_59
+
+soft-fail: false

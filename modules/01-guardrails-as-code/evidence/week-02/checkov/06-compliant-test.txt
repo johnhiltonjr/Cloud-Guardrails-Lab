@@ -1,0 +1,21 @@
+Test: TC-01 - C-02 Compliant
+Timestamp: 2026-12-01T00:29:04Z
+
+       _               _
+   ___| |__   ___  ___| | _______   __
+  / __| '_ \ / _ \/ __| |/ / _ \ \ / /
+ | (__| | | |  __/ (__|   < (_) \ V /
+  \___|_| |_|\___|\___|_|\_\___/ \_/
+
+By Prisma Cloud | version: 3.4.12 
+
+terraform scan results:
+
+Passed checks: 1, Failed checks: 0, Skipped checks: 0
+
+Check: CKV_AZURE_59: "Ensure that Storage accounts disallow public access"
+	PASSED for resource: azurerm_storage_account.test
+	File: /storage.tf:5-21
+	Guide: https://docs.prismacloud.io/en/enterprise-edition/policy-reference/azure-policies/azure-networking-policies/ensure-that-storage-accounts-disallow-public-access
+
+Exit code: 0

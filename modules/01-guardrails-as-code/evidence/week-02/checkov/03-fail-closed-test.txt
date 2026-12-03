@@ -1,0 +1,18 @@
+Test: TC-03B - Fail-closed
+Timestamp: 2026-12-01T00:13:41Z
+
+       _               _
+   ___| |__   ___  ___| | _______   __
+  / __| '_ \ / _ \/ __| |/ / _ \ \ / /
+ | (__| | | |  __/ (__|   < (_) \ V /
+  \___|_| |_|\___|\___|_|\_\___/ \_/
+
+By Prisma Cloud | version: 3.4.12 
+
+terraform scan results:
+
+Passed checks: 0, Failed checks: 0, Skipped checks: 0, Parsing errors: 1
+
+Error parsing file /tmp/tmp.trbHmNlp4L/invalid.tf
+
+Exit code: 1
