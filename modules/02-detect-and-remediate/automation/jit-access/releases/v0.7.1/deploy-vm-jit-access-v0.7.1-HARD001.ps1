@@ -1,0 +1,1502 @@
+# ============================================================
+# Harbor & Pine Security Automation
+# Runbook: deploy-vm-jit-access
+# Version: 0.7.1 Hardening Lab Edition
+# Runtime: PowerShell 7.4
+#
+# Capabilities:
+#   - Discover Azure virtual machines
+#   - Inventory existing Defender for Cloud JIT policies
+#   - Evaluate preliminary remediation eligibility
+#   - Preserve existing JIT configurations
+#   - Deploy JIT to a selected VM or an explicitly authorized batch
+#   - Verify deployment and generate structured evidence
+#
+# Default Mode: Audit
+# ============================================================
+
+param (
+    [Parameter(Mandatory = $true)]
+    [string]$SubscriptionId,
+
+    [string]$ResourceGroupName = "rg-hp-jit-lab-scus-01",
+
+    [ValidateSet("Audit", "Deploy", "AutoRemediate")]
+    [string]$Mode = "Audit",
+
+    [string]$TargetVMName,
+
+    [string[]]$AllowedSourceAddressPrefixes = @(),
+
+    [string[]]$WindowsSourceAddressPrefixes = @(),
+
+    [string[]]$LinuxSourceAddressPrefixes = @(),
+
+    [bool]$EnableBatchRemediation = $false,
+
+    [ValidateRange(1, 10)]
+    [int]$MaxDeploymentFailures = 1,
+
+    [ValidateSet("PT1H", "PT2H", "PT3H", "PT4H")]
+    [string]$MaxRequestAccessDuration = "PT3H",
+
+    [ValidateRange(1, 10)]
+    [int]$MaxDeployments = 1,
+
+    [string[]]$ExcludedVMResourceIds = @()
+)
+
+
+$ErrorActionPreference = "Stop"
+
+$RunbookVersion = "0.7.1-HardeningLab"
+$ExecutionId = [guid]::NewGuid().ToString()
+$StartTime = Get-Date
+
+$DeploymentAttempts = 0
+$DeploymentSuccesses = 0
+$DeploymentFailures = 0
+$WriteRequestsAccepted = 0
+$SelectedTargets = 0
+$BatchDeferred = 0
+
+
+# ============================================
+# HARD-001 - Parameter Normalization
+# ============================================
+
+$OriginalDuration = $MaxRequestAccessDuration
+
+$Mode = $Mode.Trim()
+
+$MaxRequestAccessDuration = (
+    $MaxRequestAccessDuration.Trim().ToUpperInvariant()
+)
+
+Write-Output "[PARAMETER VALIDATION]"
+Write-Output "Execution Mode: $Mode"
+Write-Output "Supplied Duration: $OriginalDuration"
+Write-Output "Normalized Duration: $MaxRequestAccessDuration"
+
+if ($MaxRequestAccessDuration -cne 'PT3H') {
+    throw "Unsupported JIT duration. Approved duration: PT3H."
+}
+
+Write-Output "Parameter validation: Passed"
+# ============================================
+# Existing runbook initialization
+# ============================================
+
+# Continue with the existing script
+
+# ============================================================
+# 01 - Execution Information
+# ============================================================
+
+Write-Output "============================================"
+Write-Output " Harbor & Pine - VM JIT Access Governance"
+Write-Output "============================================"
+Write-Output "Runbook Version: $RunbookVersion"
+Write-Output "Execution Mode: $Mode"
+Write-Output "Execution ID: $ExecutionId"
+Write-Output "Start Time: $($StartTime.ToUniversalTime())"
+Write-Output "Resource Group: $ResourceGroupName"
+Write-Output "Target VM: $TargetVMName"
+Write-Output "Maximum Deployments: $MaxDeployments"
+
+# ============================================================
+# 02 - Deployment Safety Controls
+# ============================================================
+
+# Validate all requested source profiles before any write.
+function Assert-RestrictedSourcePrefixes {
+    param ([string[]]$Prefixes)
+
+    if ($Prefixes.Count -eq 0) {
+        throw "At least one approved source IPv4 address or CIDR is required."
+    }
+    foreach ($prefix in $Prefixes) {
+        if ($prefix -notmatch '^(?:[0-9]{1,3}\.){3}[0-9]{1,3}(?:/[0-9]{1,2})?$') {
+            throw "Invalid or unrestricted source address: $prefix"
+        }
+        $parts = $prefix.Split('/')
+        $octets = $parts[0].Split('.')
+        foreach ($octet in $octets) {
+            if ([int]$octet -gt 255 -or ($octet.Length -gt 1 -and $octet.StartsWith('0'))) {
+                throw "Invalid IPv4 octet in $prefix"
+            }
+        }
+        if ($parts[0] -eq '0.0.0.0') {
+            throw "Unspecified IPv4 address is prohibited: $prefix"
+        }
+        if ($parts.Count -eq 2) {
+            $length = [int]$parts[1]
+            if ($length -lt 1 -or $length -gt 32) {
+                throw "Invalid or unrestricted CIDR: $prefix"
+            }
+            # Reject host bits to avoid ambiguous network definitions.
+            $address = [uint64]0
+            foreach ($octet in $octets) {
+                $address = ($address * 256) + [int]$octet
+            }
+            $blockSize = [uint64][math]::Pow(2, 32 - $length)
+            if (($address % $blockSize) -ne 0) {
+                throw "CIDR must use its canonical network address: $prefix"
+            }
+        }
+    }
+}
+
+if ($Mode -eq "Deploy") {
+    if ([string]::IsNullOrWhiteSpace($TargetVMName)) {
+        throw "Deploy mode requires an explicit TargetVMName."
+    }
+    if ($MaxDeployments -ne 1 -or $EnableBatchRemediation) {
+        throw "Targeted Deploy requires MaxDeployments=1 and batch authorization disabled."
+    }
+    if ($AllowedSourceAddressPrefixes.Count -gt 0) {
+        if ($WindowsSourceAddressPrefixes.Count -gt 0 -or $LinuxSourceAddressPrefixes.Count -gt 0) {
+            throw "Use either the legacy targeted source parameter or OS profiles, not both."
+        }
+        Assert-RestrictedSourcePrefixes -Prefixes $AllowedSourceAddressPrefixes
+    }
+    else {
+        if ($WindowsSourceAddressPrefixes.Count -eq 0 -and $LinuxSourceAddressPrefixes.Count -eq 0) {
+            throw "Deploy mode requires a source profile."
+        }
+        if ($WindowsSourceAddressPrefixes.Count -gt 0) {
+            Assert-RestrictedSourcePrefixes -Prefixes $WindowsSourceAddressPrefixes
+        }
+        if ($LinuxSourceAddressPrefixes.Count -gt 0) {
+            Assert-RestrictedSourcePrefixes -Prefixes $LinuxSourceAddressPrefixes
+        }
+    }
+}
+elseif ($Mode -eq "AutoRemediate") {
+    if (-not $EnableBatchRemediation) {
+        throw "AutoRemediate requires EnableBatchRemediation=True."
+    }
+    if (-not [string]::IsNullOrWhiteSpace($TargetVMName)) {
+        throw "AutoRemediate requires TargetVMName to be empty."
+    }
+    if ($AllowedSourceAddressPrefixes.Count -gt 0) {
+        throw "AutoRemediate requires separate Windows and Linux source profiles."
+    }
+    Assert-RestrictedSourcePrefixes -Prefixes $WindowsSourceAddressPrefixes
+    Assert-RestrictedSourcePrefixes -Prefixes $LinuxSourceAddressPrefixes
+}
+
+function Get-RemediationSourceProfile {
+    param ([string]$OperatingSystem)
+    if ($Mode -eq 'Deploy' -and $AllowedSourceAddressPrefixes.Count -gt 0) {
+        return $AllowedSourceAddressPrefixes
+    }
+    switch ($OperatingSystem) {
+        'Windows' { return $WindowsSourceAddressPrefixes }
+        'Linux'   { return $LinuxSourceAddressPrefixes }
+        default   { throw "Unsupported OS: $OperatingSystem" }
+    }
+}
+
+# ============================================================
+# 03 - Module Validation
+# ============================================================
+
+$requiredModules = [ordered]@{
+    "Az.Accounts" = "5.5.5"
+    "Az.Compute"  = "11.12.0"
+    "Az.Security" = "1.10.0"
+    "Az.Network"  = "8.5.0"
+}
+
+foreach ($module in $requiredModules.Keys) {
+
+    try {
+
+        Import-Module `
+            -Name $module `
+            -RequiredVersion $requiredModules[$module] `
+            -ErrorAction Stop
+
+        $loadedModule = Get-Module $module |
+            Select-Object -First 1
+
+        Write-Output (
+            "Module loaded: $module " +
+            "$($loadedModule.Version)"
+        )
+    }
+    catch {
+
+        throw (
+            "Module initialization failed: $module. " +
+            $_.Exception.Message
+        )
+    }
+}
+
+# ============================================================
+# 04 - Managed Identity Authentication
+# ============================================================
+
+Write-Output "`n[AUTHENTICATION]"
+
+Disable-AzContextAutosave -Scope Process | Out-Null
+
+$context = (Connect-AzAccount -Identity).Context
+
+$context = Set-AzContext `
+    -SubscriptionId $SubscriptionId `
+    -DefaultProfile $context
+
+if ($context.Subscription.Id -ne $SubscriptionId) {
+    throw "Subscription context validation failed."
+}
+
+# Lab-only scope protection
+
+if (
+    $Mode -ne "Audit" -and
+    (
+        $context.Subscription.Id -ne
+        "e4b863f1-4645-4fe1-bdd6-eaae8a81e8b6" -or
+        $ResourceGroupName -ne "rg-hp-jit-lab-scus-01"
+    )
+) {
+    throw "Deployment is restricted to the approved personal lab."
+}
+
+Write-Output "Authentication successful."
+Write-Output "Subscription: $($context.Subscription.Name)"
+Write-Output "Subscription ID: $SubscriptionId"
+
+# ============================================================
+# 05 - Defender for Servers Licensing
+# ============================================================
+
+Write-Output "`n[DEFENDER LICENSING]"
+
+$pricing = Get-AzSecurityPricing `
+    -Name "VirtualMachines" `
+    -DefaultProfile $context
+
+$planEnabled = (
+    $pricing.PricingTier -eq "Standard" -and
+    $pricing.SubPlan -eq "P2"
+)
+
+Write-Output "Defender Pricing Tier: $($pricing.PricingTier)"
+Write-Output "Defender SubPlan: $($pricing.SubPlan)"
+Write-Output "Subscription Defender P2: $planEnabled"
+
+if ($Mode -ne "Audit" -and -not $planEnabled) {
+    throw "Deployment blocked. Defender for Servers P2 not confirmed."
+}
+
+# ============================================================
+# 06 - JIT Inventory Function
+# ============================================================
+
+function Get-JITInventory {
+
+    param (
+        [Parameter(Mandatory)]
+        [string]$SubscriptionId,
+
+        [Parameter(Mandatory)]
+        $Context
+    )
+
+    $policies = @()
+    $visitedPages = @{}
+
+    $uri = (
+        "https://management.azure.com/subscriptions/" +
+        "$SubscriptionId/providers/Microsoft.Security/" +
+        "jitNetworkAccessPolicies?api-version=2020-01-01"
+    )
+
+    do {
+
+        if ($visitedPages.ContainsKey($uri)) {
+            throw "Repeated JIT pagination URL detected."
+        }
+
+        $visitedPages[$uri] = $true
+
+        $parsedUri = [uri]$uri
+
+        if (
+            $parsedUri.Scheme -ne "https" -or
+            $parsedUri.Host -ne "management.azure.com"
+        ) {
+            throw "Unexpected JIT API endpoint."
+        }
+
+        $response = Invoke-AzRestMethod `
+            -Method GET `
+            -Uri $uri `
+            -DefaultProfile $Context
+
+        if ($response.StatusCode -ne 200) {
+            throw "JIT inventory failed: $($response.StatusCode)"
+        }
+
+        $page = $response.Content | ConvertFrom-Json
+
+        if (
+            $null -eq $page -or
+            $page.PSObject.Properties.Name -notcontains "value" -or
+            $null -eq $page.value
+        ) {
+            throw "Invalid JIT inventory response."
+        }
+
+        $policies += @($page.value)
+
+        $uri = $page.nextLink
+
+    } while ($uri)
+
+    return $policies
+}
+
+# ============================================================
+# 07 - Build JIT VM Lookup
+# ============================================================
+
+function Get-JITVMLookup {
+
+    param (
+        [AllowEmptyCollection()]
+        [array]$Policies
+    )
+
+    $lookup = @{}
+
+    foreach ($policy in $Policies) {
+
+        if ($null -eq $policy.properties.virtualMachines) {
+            throw "Invalid virtualMachines property in JIT inventory."
+        }
+
+        foreach ($jitVM in $policy.properties.virtualMachines) {
+
+            if ([string]::IsNullOrWhiteSpace($jitVM.id)) {
+                throw "Missing VM resource ID in JIT inventory."
+            }
+
+            $lookup[$jitVM.id.ToLowerInvariant()] = $policy
+        }
+    }
+
+    return $lookup
+}
+
+# ============================================================
+# 08 - Network Eligibility Function
+# ============================================================
+
+function Test-VMNetworkEligibility {
+
+    param (
+        [Parameter(Mandatory)]
+        $VM,
+
+        [Parameter(Mandatory)]
+        $Context
+    )
+
+    $nsgIds = @()
+    $subnetIds = @()
+    $nicCount = 0
+    $unprotectedNicCount = 0
+
+    foreach ($nicReference in $VM.NetworkProfile.NetworkInterfaces) {
+
+        if ([string]::IsNullOrWhiteSpace($nicReference.Id)) {
+            throw "Invalid NIC reference."
+        }
+
+        $nicCount++
+
+        $nicParts = $nicReference.Id.Split("/")
+
+        $nic = Get-AzNetworkInterface `
+            -ResourceGroupName $nicParts[4] `
+            -Name $nicParts[-1] `
+            -DefaultProfile $Context
+
+        if ($null -eq $nic) {
+            throw "Unable to retrieve network interface."
+        }
+
+        $nicHasNSG = $false
+
+        if ($nic.NetworkSecurityGroup.Id) {
+
+            $nsgIds += $nic.NetworkSecurityGroup.Id
+
+            $nicHasNSG = $true
+        }
+
+        $allIPConfigsProtected = $true
+
+        if (@($nic.IpConfigurations).Count -eq 0) {
+            throw "NIC has no IP configurations."
+        }
+
+        foreach ($ipConfig in $nic.IpConfigurations) {
+
+            if (-not $ipConfig.Subnet.Id) {
+                throw "Missing subnet reference."
+            }
+
+            $subnetId = $ipConfig.Subnet.Id
+
+            $subnetIds += $subnetId
+
+            $subnetParts = $subnetId.Split("/")
+
+            $vnet = Get-AzVirtualNetwork `
+                -ResourceGroupName $subnetParts[4] `
+                -Name $subnetParts[8] `
+                -DefaultProfile $Context
+
+            $subnet = $vnet.Subnets |
+                Where-Object Name -eq $subnetParts[-1]
+
+            if ($null -eq $subnet) {
+                throw "Unable to locate subnet: $subnetId"
+            }
+
+            $subnetHasNSG = $false
+
+            if ($subnet.NetworkSecurityGroup.Id) {
+
+                $nsgIds += $subnet.NetworkSecurityGroup.Id
+
+                $subnetHasNSG = $true
+            }
+
+            if (-not ($nicHasNSG -or $subnetHasNSG)) {
+
+                $allIPConfigsProtected = $false
+            }
+        }
+
+        if (-not $allIPConfigsProtected) {
+
+            $unprotectedNicCount++
+        }
+    }
+
+    $nsgIds = @($nsgIds | Sort-Object -Unique)
+    $subnetIds = @($subnetIds | Sort-Object -Unique)
+
+    return [PSCustomObject]@{
+
+        HasNSG = ($nsgIds.Count -gt 0)
+
+        AllNICsProtected = (
+            $nicCount -gt 0 -and
+            $unprotectedNicCount -eq 0
+        )
+
+        NICCount = $nicCount
+
+        UnprotectedNICCount = $unprotectedNicCount
+
+        NSGCount = $nsgIds.Count
+
+        NSGResourceIds = $nsgIds
+
+        SubnetResourceIds = $subnetIds
+    }
+}
+
+# ============================================================
+# 09 - Verify NSGs Are Dedicated to the Target VM
+# ============================================================
+
+function Test-DedicatedNSG {
+
+    param (
+        [Parameter(Mandatory)]
+        $VM,
+
+        [Parameter(Mandatory)]
+        $Network,
+
+        [Parameter(Mandatory)]
+        $Context
+    )
+
+    $targetNicIds = @(
+        $VM.NetworkProfile.NetworkInterfaces |
+            ForEach-Object { $_.Id }
+    )
+
+    foreach ($nsgId in $Network.NSGResourceIds) {
+
+        $parts = $nsgId.Split("/")
+
+        $nsg = Get-AzNetworkSecurityGroup `
+            -ResourceGroupName $parts[4] `
+            -Name $parts[-1] `
+            -DefaultProfile $Context
+
+        if ($null -eq $nsg) {
+            throw "Unable to retrieve NSG: $nsgId"
+        }
+
+        # Block subnet-level NSGs in this initial deployment
+        # version because they may affect additional VMs.
+
+        if (@($nsg.Subnets | Where-Object { $_.Id }).Count -gt 0) {
+            return $false
+        }
+
+        foreach ($nic in $nsg.NetworkInterfaces) {
+
+            if ($nic.Id -and $nic.Id -notin $targetNicIds) {
+                return $false
+            }
+        }
+
+        $associatedTargetNICs = @(
+            $nsg.NetworkInterfaces |
+                Where-Object { $_.Id -in $targetNicIds }
+        )
+
+        if ($associatedTargetNICs.Count -eq 0) {
+            return $false
+        }
+    }
+
+    return $true
+}
+
+
+
+# ============================================================
+# OS-Specific JIT Configuration Profiles
+# ============================================================
+
+function Get-JITPortProfile {
+
+    param (
+        [Parameter(Mandatory)]
+        [ValidateSet("Windows", "Linux")]
+        [string]$OperatingSystem
+    )
+
+    switch ($OperatingSystem) {
+
+        "Windows" {
+            return @(3389, 6516)
+        }
+
+        "Linux" {
+            return @(22)
+        }
+
+        default {
+            throw "Unsupported operating system: $OperatingSystem"
+        }
+    }
+}
+
+# ============================================================
+# 10 - Unified Windows and Linux JIT Deployment
+# ============================================================
+
+function New-VMJITConfiguration {
+
+    param (
+        [Parameter(Mandatory)]
+        $VM,
+
+        [Parameter(Mandatory)]
+        [string[]]$SourcePrefixes,
+
+        [Parameter(Mandatory)]
+        [string]$AccessDuration,
+
+        [Parameter(Mandatory)]
+        [string]$SubscriptionId,
+
+        [Parameter(Mandatory)]
+        $Context
+    )
+
+    # Determine the operating system.
+
+    $os = [string]$VM.StorageProfile.OsDisk.OsType
+
+    if ($os -notin @("Windows", "Linux")) {
+        throw "Unsupported operating system: $os"
+    }
+
+    $expectedPorts = @(
+        Get-JITPortProfile -OperatingSystem $os
+    )
+
+    # Refresh inventory before deployment.
+
+    $freshPolicies = @(
+        Get-JITInventory `
+            -SubscriptionId $SubscriptionId `
+            -Context $Context
+    )
+
+    $freshLookup = Get-JITVMLookup `
+        -Policies $freshPolicies
+
+    $normalizedVMId = $VM.Id.ToLowerInvariant()
+
+    if ($freshLookup.ContainsKey($normalizedVMId)) {
+
+        return [PSCustomObject]@{
+            Action = "SkipExistingJIT"
+            PolicyName = $freshLookup[$normalizedVMId].name
+            OperatingSystem = $os
+            ExpectedPorts = $expectedPorts
+            HttpStatus = $null
+            WriteAccepted = $false
+            ResourceId = $freshLookup[$normalizedVMId].id
+        }
+    }
+
+    # Generate deterministic JIT policy name.
+
+    $bytes = [System.Text.Encoding]::UTF8.GetBytes(
+        $normalizedVMId
+    )
+
+    $hashBytes = [System.Security.Cryptography.SHA256]::HashData(
+        $bytes
+    )
+
+    $hash = [Convert]::ToHexString(
+        $hashBytes
+    ).ToLowerInvariant().Substring(0, 12)
+
+    $jitPolicyName = "hp-jit-$hash"
+
+    if (($jitPolicyName.Length + $VM.Name.Length) -gt 56) {
+        throw "Combined VM and JIT policy name exceeds lab safety limit."
+    }
+
+    $location = $VM.Location
+    $resourceGroup = $VM.ResourceGroupName
+
+    $policyPath = (
+        "/subscriptions/$SubscriptionId/" +
+        "resourceGroups/$resourceGroup/" +
+        "providers/Microsoft.Security/" +
+        "locations/$location/" +
+        "jitNetworkAccessPolicies/$jitPolicyName"
+    )
+
+    $uri = "${policyPath}?api-version=2020-01-01"
+
+    # Prevent accidental overwrite.
+
+    $existing = Invoke-AzRestMethod `
+        -Method GET `
+        -Path $uri `
+        -DefaultProfile $Context
+
+    if ($existing.StatusCode -eq 200) {
+        throw "JIT policy name already exists. Refusing to overwrite."
+    }
+
+    if ($existing.StatusCode -ne 404) {
+        throw (
+            "Unable to confirm JIT policy absence: " +
+            "$($existing.StatusCode)"
+        )
+    }
+
+    # Generate OS-specific management port configuration.
+
+    $ports = @(foreach ($port in $expectedPorts) {
+
+        @{
+            number = [int]$port
+            protocol = "TCP"
+            allowedSourceAddressPrefixes = @($SourcePrefixes)
+            maxRequestAccessDuration = $AccessDuration
+        }
+    })
+
+    $payload = @{
+        kind = "Basic"
+        properties = @{
+            virtualMachines = @(
+                @{
+                    id = $VM.Id
+                    ports = $ports
+                }
+            )
+        }
+    }
+
+    $body = $payload | ConvertTo-Json -Depth 20
+
+    Write-Verbose "Operating system: $os"
+    Write-Verbose "JIT policy: $jitPolicyName"
+    Write-Verbose "Management ports: $($expectedPorts -join ',')"
+
+    # Deploy Microsoft Defender for Cloud JIT.
+
+    $response = Invoke-AzRestMethod `
+        -Method PUT `
+        -Path $uri `
+        -Payload $body `
+        -DefaultProfile $Context
+
+    if ($response.StatusCode -notin @(200, 201, 202)) {
+
+        throw (
+            "JIT deployment failed. HTTP: " +
+            "$($response.StatusCode). " +
+            "Response: $($response.Content)"
+        )
+    }
+
+    return [PSCustomObject]@{
+        Action = "DeploymentAccepted"
+        PolicyName = $jitPolicyName
+        OperatingSystem = $os
+        ExpectedPorts = $expectedPorts
+        HttpStatus = $response.StatusCode
+        WriteAccepted = $true
+        ResourceId = $policyPath
+    }
+}
+
+
+# ============================================================
+# 11 - Unified JIT Deployment Verification
+# ============================================================
+
+function Test-VMJITDeployment {
+
+    param (
+        [Parameter(Mandatory)]
+        [string]$PolicyResourceId,
+
+        [Parameter(Mandatory)]
+        [string]$VMResourceId,
+
+        [Parameter(Mandatory)]
+        [int[]]$ExpectedPorts,
+
+        [Parameter(Mandatory)]
+        [string[]]$ExpectedSources,
+
+        [Parameter(Mandatory)]
+        [string]$ExpectedDuration,
+
+        [Parameter(Mandatory)]
+        $Context
+    )
+
+    $path = "${PolicyResourceId}?api-version=2020-01-01"
+
+    for ($attempt = 1; $attempt -le 12; $attempt++) {
+
+        $response = Invoke-AzRestMethod `
+            -Method GET `
+            -Path $path `
+            -DefaultProfile $Context
+
+        if ($response.StatusCode -eq 404) {
+
+            Start-Sleep -Seconds 5
+
+            continue
+        }
+
+        if ($response.StatusCode -ne 200) {
+            throw "Verification API failed: $($response.StatusCode)"
+        }
+
+        $policy = $response.Content | ConvertFrom-Json
+
+        $state = [string]$policy.properties.provisioningState
+
+        if ($state -in @("Failed", "Canceled")) {
+            throw "JIT policy provisioning state: $state"
+        }
+
+        $vmEntry = $policy.properties.virtualMachines |
+            Where-Object id -eq $VMResourceId |
+            Select-Object -First 1
+
+        if ($vmEntry -and $state -eq "Succeeded") {
+
+            $actualPorts = @($vmEntry.ports)
+
+            if ($actualPorts.Count -ne $ExpectedPorts.Count) {
+                throw "Unexpected number of JIT ports."
+            }
+
+            foreach ($expectedPort in $ExpectedPorts) {
+
+                $matchingPorts = @(
+                    $actualPorts | Where-Object number -eq $expectedPort
+                )
+                if ($matchingPorts.Count -ne 1) {
+                    throw "Expected JIT port $expectedPort is missing or duplicated."
+                }
+                $portEntry = $matchingPorts[0]
+
+                if ($portEntry.protocol -ne "TCP") {
+                    throw "Unexpected protocol on port $expectedPort."
+                }
+
+                if (
+                    $portEntry.maxRequestAccessDuration -ne
+                    $ExpectedDuration
+                ) {
+                    throw "Unexpected access duration on port $expectedPort."
+                }
+
+                $actualSources = @(
+                    $portEntry.allowedSourceAddressPrefixes |
+                        Where-Object { $_ }
+                )
+
+                if ($portEntry.allowedSourceAddressPrefix) {
+
+                    $actualSources +=
+                        $portEntry.allowedSourceAddressPrefix
+                }
+
+                # Normalize single IPv4 addresses to /32.
+
+                $actualSources = @(
+                    $actualSources |
+                        ForEach-Object {
+                            if ($_ -notmatch "/") {
+                                "$_/32"
+                            }
+                            else { $_ }
+                        } |
+                        Sort-Object -Unique
+                )
+
+                $expectedNormalized = @(
+                    $ExpectedSources |
+                        ForEach-Object {
+                            if ($_ -notmatch "/") {
+                                "$_/32"
+                            }
+                            else { $_ }
+                        } |
+                        Sort-Object -Unique
+                )
+
+                if ($actualSources.Count -eq 0) {
+                    throw "No source addresses returned for port $expectedPort."
+                }
+
+                $difference = @(
+                    Compare-Object `
+                        -ReferenceObject $expectedNormalized `
+                        -DifferenceObject $actualSources
+                )
+
+                if ($difference.Count -gt 0) {
+                    throw "Source address mismatch on port $expectedPort."
+                }
+            }
+
+            return $true
+        }
+
+        Start-Sleep -Seconds 5
+    }
+
+    return $false
+}
+
+# ============================================================
+# 12 - VM and JIT Inventory
+# ============================================================
+
+Write-Output "`n[VM INVENTORY]"
+
+$vms = @(
+    Get-AzVM `
+        -ResourceGroupName $ResourceGroupName `
+        -DefaultProfile $context
+)
+
+Write-Output "VMs discovered: $($vms.Count)"
+
+if ($Mode -eq "Deploy") {
+
+    $targetMatches = @(
+        $vms | Where-Object Name -eq $TargetVMName
+    )
+
+    if ($targetMatches.Count -ne 1) {
+        throw "Exactly one target VM must be found."
+    }
+
+    $targetOS = [string]$targetMatches[0].StorageProfile.OsDisk.OsType
+
+    if ($targetOS -notin @("Windows", "Linux")) {
+        throw "Unsupported target operating system: $targetOS"
+    }
+    Assert-RestrictedSourcePrefixes -Prefixes @(Get-RemediationSourceProfile -OperatingSystem $targetOS)
+}
+
+Write-Output "`n[JIT INVENTORY]"
+
+$jitPolicies = @(
+    Get-JITInventory `
+        -SubscriptionId $SubscriptionId `
+        -Context $context
+)
+
+$jitVmIds = Get-JITVMLookup -Policies $jitPolicies
+
+Write-Output "JIT policies discovered: $($jitPolicies.Count)"
+Write-Output "VMs with JIT: $($jitVmIds.Count)"
+
+# ============================================================
+# 13 - Compliance and Eligibility Evaluation
+# ============================================================
+
+Write-Output "`n[COMPLIANCE EVALUATION]"
+
+$results = @(foreach ($vm in $vms) {
+
+    $vmId = $vm.Id.ToLowerInvariant()
+
+    $os = [string]$vm.StorageProfile.OsDisk.OsType
+
+    $supportedOS = $os -in @("Windows", "Linux")
+
+    $jitConfigured = $jitVmIds.ContainsKey($vmId)
+
+    $isExcluded = $vm.Id -in $ExcludedVMResourceIds
+
+    $networkError = $null
+
+    $dedicatedNSG = $false
+
+    try {
+
+        $network = Test-VMNetworkEligibility `
+            -VM $vm `
+            -Context $context
+
+        if ($network.HasNSG) {
+
+            $dedicatedNSG = Test-DedicatedNSG `
+                -VM $vm `
+                -Network $network `
+                -Context $context
+        }
+    }
+    catch {
+
+        $networkError = $_.Exception.Message
+
+        Write-Warning (
+            "Network validation failed for " +
+            "$($vm.Name): $networkError"
+        )
+
+        $network = [PSCustomObject]@{
+            HasNSG = $false
+            AllNICsProtected = $false
+            NICCount = 0
+            UnprotectedNICCount = 0
+            NSGCount = 0
+            NSGResourceIds = @()
+            SubnetResourceIds = @()
+        }
+    }
+
+    $candidate = (
+        $planEnabled -and
+        $supportedOS -and
+        $network.HasNSG -and
+        $network.AllNICsProtected -and
+        -not $isExcluded -and
+        -not $jitConfigured -and
+        -not $networkError
+    )
+
+    $status = if ($isExcluded) {
+
+        "Excluded"
+    }
+    elseif ($jitConfigured) {
+
+        "Compliant"
+    }
+    elseif (-not $supportedOS) {
+
+        "Unsupported"
+    }
+    else {
+
+        "NonCompliant"
+    }
+
+    $ports = if ($supportedOS) {
+        (Get-JITPortProfile -OperatingSystem $os) -join ","
+    }
+    else {
+        "Unsupported"
+    }
+
+    $action = if ($isExcluded) {
+
+        "SkipExcluded"
+    }
+    elseif ($jitConfigured) {
+
+        "SkipExistingJIT"
+    }
+    elseif (-not $supportedOS) {
+
+        "SkipUnsupportedOS"
+    }
+    elseif (-not $planEnabled) {
+
+        "SkipDefenderPlan"
+    }
+    elseif ($networkError) {
+
+        "SkipNetworkValidationFailed"
+    }
+    elseif (-not $network.HasNSG) {
+
+        "SkipMissingNSG"
+    }
+    elseif (-not $network.AllNICsProtected) {
+
+        "SkipIncompleteNSGCoverage"
+    }
+    elseif (-not $dedicatedNSG) {
+
+        "ReviewSharedNSG"
+    }
+    else {
+
+        "DeploymentRequired"
+    }
+
+    $jitPolicyName = if ($jitConfigured) {
+
+        $jitVmIds[$vmId].name
+
+    } else {
+
+        $null
+    }
+
+    [PSCustomObject]@{
+
+        ExecutionId = $ExecutionId
+
+        RunbookVersion = $RunbookVersion
+
+        VMName = $vm.Name
+
+        ResourceGroup = $vm.ResourceGroupName
+
+        SubscriptionId = $SubscriptionId
+
+        Location = $vm.Location
+
+        OperatingSystem = $os
+
+        SupportedOS = $supportedOS
+
+        JITConfiguredBefore = $jitConfigured
+
+        JITConfiguredAfter = $jitConfigured
+
+        JITPolicy = $jitPolicyName
+
+        ComplianceStatus = $status
+
+        DefenderP2 = $planEnabled
+
+        HasNSG = $network.HasNSG
+
+        AllNICsProtected = $network.AllNICsProtected
+
+        DedicatedNSG = $dedicatedNSG
+
+        NICCount = $network.NICCount
+
+        NSGCount = $network.NSGCount
+
+        NSGResourceIds = $network.NSGResourceIds
+
+        SubnetResourceIds = $network.SubnetResourceIds
+
+        NetworkError = $networkError
+
+        Excluded = $isExcluded
+
+        RemediationCandidate = $candidate
+
+        DeploymentEligible = (
+            $candidate -and
+            $dedicatedNSG -and
+            $supportedOS
+        )
+
+        ProposedPorts = $ports
+
+        RecommendedAction = $action
+
+        DeploymentResult = "NotAttempted"
+
+        DeploymentHttpStatus = $null
+
+        DeploymentError = $null
+
+        ExecutionMode = $Mode
+
+        ResourceId = $vm.Id
+
+        TimestampUTC = (
+            Get-Date
+        ).ToUniversalTime().ToString("o")
+    }
+})
+
+# ============================================================
+# 14 - Controlled Remediation
+# ============================================================
+
+Write-Output "`n[REMEDIATION]"
+
+if ($Mode -eq "Audit") {
+    Write-Output "Audit mode. No deployments will be performed."
+}
+else {
+    if ($Mode -eq 'Deploy') {
+        $targets = @($results | Where-Object VMName -eq $TargetVMName)
+    }
+    else {
+        # Stable ordering; record why all other VMs were skipped.
+        foreach ($record in $results) {
+            if ($record.Excluded) { $record.DeploymentResult = 'SkippedExcluded' }
+            elseif ($record.JITConfiguredBefore) { $record.DeploymentResult = 'SkippedExistingJIT' }
+            elseif (-not $record.DeploymentEligible) { $record.DeploymentResult = 'SkippedIneligible' }
+        }
+        $targets = @($results | Where-Object DeploymentEligible | Sort-Object ResourceId)
+    }
+    $SelectedTargets = $targets.Count
+    Write-Output "Selected targets: $SelectedTargets"
+    foreach ($targetResult in $targets) {
+        if ($targetResult.Excluded) {
+            $targetResult.DeploymentResult = 'SkippedExcluded'
+            continue
+        }
+        if ($targetResult.JITConfiguredBefore) {
+            $targetResult.DeploymentResult = 'SkippedExistingJIT'
+            continue
+        }
+        if (-not $targetResult.DeploymentEligible) {
+            $targetResult.DeploymentResult = 'BlockedEligibility'
+            continue
+        }
+        if ($DeploymentFailures -ge $MaxDeploymentFailures) {
+            $targetResult.DeploymentResult = 'DeferredFailureThreshold'
+            $BatchDeferred++
+            continue
+        }
+        if ($DeploymentAttempts -ge $MaxDeployments) {
+            $targetResult.DeploymentResult = 'DeferredDeploymentLimit'
+            $BatchDeferred++
+            continue
+        }
+
+        # Count every attempted candidate, even pre-write failures, against the budget.
+        $DeploymentAttempts++
+        try {
+            $targetVM = Get-AzVM -ResourceGroupName $ResourceGroupName `
+                -Name $targetResult.VMName -DefaultProfile $context
+            if ($targetVM.Id -ne $targetResult.ResourceId -or
+                $targetVM.Id -in $ExcludedVMResourceIds -or
+                [string]$targetVM.StorageProfile.OsDisk.OsType -ne $targetResult.OperatingSystem) {
+                throw "Target identity, exclusion or OS changed before deployment."
+            }
+            $targetOS = [string]$targetVM.StorageProfile.OsDisk.OsType
+            $targetSources = @(Get-RemediationSourceProfile -OperatingSystem $targetOS)
+            Assert-RestrictedSourcePrefixes -Prefixes $targetSources
+            $targetPorts = @(Get-JITPortProfile -OperatingSystem $targetOS)
+            $freshNetwork = Test-VMNetworkEligibility -VM $targetVM -Context $context
+            if (-not $freshNetwork.HasNSG -or -not $freshNetwork.AllNICsProtected) {
+                throw "Network eligibility changed before deployment."
+            }
+            if (-not (Test-DedicatedNSG -VM $targetVM -Network $freshNetwork -Context $context)) {
+                throw "Dedicated NSG eligibility changed before deployment."
+            }
+            # Recheck subscription plan before each candidate.
+            $freshPricing = Get-AzSecurityPricing -Name VirtualMachines -DefaultProfile $context
+            if ($freshPricing.PricingTier -ne 'Standard' -or $freshPricing.SubPlan -ne 'P2') {
+                throw "Defender P2 no longer confirmed."
+            }
+            Write-Output "Deploying JIT to: $($targetVM.Name)"
+            Write-Output "Operating System: $targetOS"
+            Write-Output "Ports: TCP $($targetPorts -join ', ')"
+            Write-Output "Duration: $MaxRequestAccessDuration"
+            Write-Output "Approved sources: $($targetSources -join ', ')"
+            $deployment = New-VMJITConfiguration -VM $targetVM `
+                -SourcePrefixes $targetSources -AccessDuration $MaxRequestAccessDuration `
+                -SubscriptionId $SubscriptionId -Context $context
+            $targetResult.DeploymentHttpStatus = $deployment.HttpStatus
+            $targetResult.JITPolicy = $deployment.PolicyName
+            if ($deployment.Action -eq 'SkipExistingJIT') {
+                $targetResult.DeploymentResult = 'SkippedExistingJIT'
+                $targetResult.JITConfiguredAfter = $true
+                $targetResult.ComplianceStatus = 'Compliant'
+                $targetResult.RemediationCandidate = $false
+                $targetResult.DeploymentEligible = $false
+                $targetResult.RecommendedAction = 'SkipExistingJIT'
+                continue
+            }
+            if (-not $deployment.WriteAccepted) { throw "Unexpected deployment response." }
+            $WriteRequestsAccepted++
+            Write-Output "Deployment API accepted the request."
+            $verified = Test-VMJITDeployment -PolicyResourceId $deployment.ResourceId `
+                -VMResourceId $targetVM.Id -ExpectedPorts $deployment.ExpectedPorts `
+                -ExpectedSources $targetSources -ExpectedDuration $MaxRequestAccessDuration `
+                -Context $context
+            if (-not $verified) { throw "JIT deployment could not be verified." }
+            $targetResult.DeploymentResult = 'DeployedAndVerified'
+            $targetResult.JITConfiguredAfter = $true
+            $targetResult.ComplianceStatus = 'Compliant'
+            $targetResult.RecommendedAction = 'NoFurtherAction'
+            $targetResult.RemediationCandidate = $false
+            $targetResult.DeploymentEligible = $false
+            $DeploymentSuccesses++
+            Write-Output "JIT deployment verified successfully."
+        }
+        catch {
+            $DeploymentFailures++
+            $targetResult.DeploymentResult = 'FailedOrUnverified'
+            $targetResult.DeploymentError = $_.Exception.Message
+            $targetResult.ComplianceStatus = 'VerificationRequired'
+            $targetResult.JITConfiguredAfter = $null
+            $targetResult.RecommendedAction = 'ReviewBeforeRetry'
+            Write-Warning "Remediation failed for $($targetResult.VMName): $($_.Exception.Message)"
+        }
+    }
+}
+
+# ============================================================
+# 15 - Final Compliance Statistics
+# ============================================================
+
+$compliant = @(
+    $results |
+        Where-Object ComplianceStatus -eq "Compliant"
+).Count
+
+$nonCompliant = @(
+    $results |
+        Where-Object ComplianceStatus -eq "NonCompliant"
+).Count
+
+$excluded = @(
+    $results |
+        Where-Object ComplianceStatus -eq "Excluded"
+).Count
+
+$unsupported = @(
+    $results |
+        Where-Object ComplianceStatus -eq "Unsupported"
+).Count
+
+$unverified = @(
+    $results |
+        Where-Object ComplianceStatus -eq "VerificationRequired"
+).Count
+
+$networkFailures = @(
+    $results |
+        Where-Object { $_.NetworkError }
+).Count
+
+$remainingCandidates = @(
+    $results |
+        Where-Object RemediationCandidate -eq $true
+).Count
+
+$inScope = $compliant + $nonCompliant + $unverified
+
+$coverage = if ($inScope -gt 0) {
+
+    [math]::Round(
+        ($compliant / $inScope) * 100,
+        2
+    )
+}
+else {
+
+    "N/A"
+}
+
+# ============================================================
+# 16 - Compliance Summary
+# ============================================================
+
+Write-Output "`n============================================"
+Write-Output " JIT COMPLIANCE SUMMARY"
+Write-Output "============================================"
+
+Write-Output "Runbook Version: $RunbookVersion"
+Write-Output "Execution Mode: $Mode"
+Write-Output "Total VMs: $($vms.Count)"
+Write-Output "Compliant: $compliant"
+Write-Output "Non-Compliant: $nonCompliant"
+Write-Output "Excluded: $excluded"
+Write-Output "Unsupported: $unsupported"
+Write-Output "Verification Required: $unverified"
+Write-Output "Network Failures: $networkFailures"
+Write-Output "Deployment Attempts: $DeploymentAttempts"
+Write-Output "Deployment Successes: $DeploymentSuccesses"
+Write-Output "Deployment Failures: $DeploymentFailures"
+Write-Output "Remaining Candidates: $remainingCandidates"
+Write-Output "Selected Targets: $SelectedTargets"
+Write-Output "Batch Deferred: $BatchDeferred"
+Write-Output "Accepted Write Requests: $WriteRequestsAccepted"
+Write-Output "JIT Coverage Percent: $coverage"
+
+$results |
+    Select-Object `
+        VMName,
+        OperatingSystem,
+        JITConfiguredBefore,
+        JITConfiguredAfter,
+        DedicatedNSG,
+        DeploymentResult,
+        ComplianceStatus |
+    Format-Table -AutoSize |
+    Out-String -Width 240 |
+    Write-Output
+
+# ============================================================
+# 17 - Structured JSON Evidence
+# ============================================================
+
+Write-Output "`n========== JSON EVIDENCE =========="
+
+ConvertTo-Json `
+    -InputObject @($results) `
+    -Depth 20
+
+# ============================================================
+# 18 - Execution Summary
+# ============================================================
+
+$duration = [math]::Round(
+    ((Get-Date) - $StartTime).TotalSeconds,
+    2
+)
+
+$blocked = @(
+    $results |
+        Where-Object DeploymentResult -like "Blocked*"
+).Count
+
+$result = if (
+    $DeploymentFailures -gt 0 -or
+    $blocked -gt 0
+) {
+
+    "Failed"
+}
+elseif ($networkFailures -gt 0 -or $BatchDeferred -gt 0 -or ($Mode -eq "AutoRemediate" -and $nonCompliant -gt 0)) {
+
+    "CompletedWithWarnings"
+}
+else {
+
+    "Success"
+}
+
+$summary = [PSCustomObject]@{
+
+    ExecutionId = $ExecutionId
+
+    RunbookVersion = $RunbookVersion
+
+    ExecutionMode = $Mode
+
+    Subscription = $context.Subscription.Name
+
+    ResourceGroup = $ResourceGroupName
+
+    TargetVMName = $TargetVMName
+
+    BatchAuthorized = $EnableBatchRemediation
+    MaxDeployments = $MaxDeployments
+    MaxDeploymentFailures = $MaxDeploymentFailures
+    SelectedTargets = $SelectedTargets
+    BatchDeferred = $BatchDeferred
+    FailureThresholdReached = ($DeploymentFailures -ge $MaxDeploymentFailures)
+
+    TotalVMs = $vms.Count
+
+    CompliantVMs = $compliant
+
+    NonCompliantVMs = $nonCompliant
+
+    ExcludedVMs = $excluded
+
+    UnsupportedVMs = $unsupported
+
+    VerificationRequired = $unverified
+
+    NetworkValidationFailures = $networkFailures
+
+    DeploymentAttempts = $DeploymentAttempts
+
+    DeploymentSuccesses = $DeploymentSuccesses
+
+    DeploymentFailures = $DeploymentFailures
+
+    WriteRequestsAccepted = $WriteRequestsAccepted
+
+    RemainingCandidates = $remainingCandidates
+
+    JITCoveragePercent = $coverage
+
+    DurationSeconds = $duration
+
+    Result = $result
+}
+
+Write-Output "`n========== EXECUTION SUMMARY =========="
+
+$summary | ConvertTo-Json -Depth 10
+
+if ($Mode -eq "Audit") {
+
+    Write-Output "Audit completed. No Azure resources modified."
+}
+
+if ($result -eq "Failed") {
+
+    throw "Runbook completed with a blocked or failed deployment."
+}
+
+Write-Output "Runbook execution completed."

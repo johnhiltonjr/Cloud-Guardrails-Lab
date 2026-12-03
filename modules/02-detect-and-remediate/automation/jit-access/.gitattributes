@@ -1,0 +1,7 @@
+# Normalize active PowerShell source and documentation
+*.ps1 text eol=lf
+*.md text eol=lf
+*.txt text eol=lf
+
+# Preserve archived release contents byte-for-byte
+releases/** -text whitespace=cr-at-eol
