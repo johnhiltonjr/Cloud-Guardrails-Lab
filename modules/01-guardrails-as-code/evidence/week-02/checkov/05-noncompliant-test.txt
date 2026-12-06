@@ -1,0 +1,40 @@
+Test: TC-02 - C-02 Noncompliant
+Timestamp: 2026-12-01T00:28:46Z
+
+       _               _
+   ___| |__   ___  ___| | _______   __
+  / __| '_ \ / _ \/ __| |/ / _ \ \ / /
+ | (__| | | |  __/ (__|   < (_) \ V /
+  \___|_| |_|\___|\___|_|\_\___/ \_/
+
+By Prisma Cloud | version: 3.4.12 
+
+terraform scan results:
+
+Passed checks: 0, Failed checks: 1, Skipped checks: 0
+
+Check: CKV_AZURE_59: "Ensure that Storage accounts disallow public access"
+	FAILED for resource: azurerm_storage_account.test
+	File: /storage.tf:5-21
+	Guide: https://docs.prismacloud.io/en/enterprise-edition/policy-reference/azure-policies/azure-networking-policies/ensure-that-storage-accounts-disallow-public-access
+
+		5  | resource "azurerm_storage_account" "test" {
+		6  |   name                     = "sthpcheckovtest01"
+		7  |   resource_group_name      = "rg-hp-checkov-test"
+		8  |   location                 = "southcentralus"
+		9  |   account_tier             = "Standard"
+		10 |   account_replication_type = "LRS"
+		11 | 
+		12 |   public_network_access_enabled   = true
+		13 |   allow_nested_items_to_be_public = false
+		14 |   https_traffic_only_enabled      = true
+		15 |   min_tls_version                 = "TLS1_2"
+		16 | 
+		17 |   tags = {
+		18 |     Owner       = "CloudSecurity"
+		19 |     Environment = "Test"
+		20 |   }
+		21 | }
+
+
+Exit code: 1

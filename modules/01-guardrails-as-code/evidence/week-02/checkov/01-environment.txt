@@ -1,0 +1,35 @@
+Harbor & Pine Insurance
+Module 01 - Week 02 - Checkov Environment
+Timestamp: 2026-12-01T00:02:22Z
+
+=== Git Branch ===
+feature/m1-checkov-static-analysis
+
+=== Python ===
+Python 3.14.4
+
+=== Terraform ===
+Terraform v1.17.1
+on linux_amd64
+
+Your version of Terraform is out of date! The latest version
+is 1.17.2. You can update by downloading from https://developer.hashicorp.com/terraform/install
+
+
+=== Checkov ===
+3.4.12
+
+=== HCL Parser ===
+Name: bc-python-hcl2
+Version: 0.4.5
+Summary: A parser for HCL2
+Home-page: https://github.com/bridgecrewio/python-hcl2
+Author: bridgecrew
+Author-email: meet@bridgecrew.io
+License: MIT
+Location: /home/john/projects/cloud-guardrails-lab/.venv/lib/python3.14/site-packages
+Requires: lark
+Required-by: checkov
+
+=== Fail-Closed Configuration ===
+true

@@ -42,7 +42,7 @@ resource "azurerm_policy_definition" "owner_tag" {
   })
 
   policy_rule = jsonencode({
-    if = {
+    "if" = {
       allOf = [
         {
           field  = "type"
@@ -55,7 +55,7 @@ resource "azurerm_policy_definition" "owner_tag" {
       ]
     }
 
-    then = {
+    "then" = {
       effect = "[parameters('effect')]"
     }
   })
