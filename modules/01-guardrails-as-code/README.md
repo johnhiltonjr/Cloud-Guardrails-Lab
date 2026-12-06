@@ -1,82 +1,101 @@
-# Module 1 — Guardrails as Code and the CI Gate
+# Module 01 — Guardrails as Code and the CI Gate
 
-**Weeks 1–2**
+**Weeks 1–2 · Status: In progress · Checkpoint: TM-05.2 (December 6, 2026)**
 
-**Proves:** you can establish organization-wide guardrails and stop insecure infrastructure before it deploys. Closes scenario findings F-1, F-3 and F-4 going forward.
+Objective: prevent recurrence of scenario findings F-1, F-3 and F-4 through inherited Azure governance, static analysis and checked-plan deployment. Local C-02 validation is complete; cloud enforcement and end-to-end CI proof are pending.
 
-## Design
+## Design and traceability
 
-- One custom **initiative** (policy set) built from Microsoft built-in definitions, assigned at a lab **management group** — not a subscription — so every subscription under it inherits it.
-- One initiative parameter, `effect`, defaulting to `Audit`. Moving to `Deny` is a one-line, reviewed change — progressive enforcement, in code, so production isn't broken on day one.
-- A **two-stage CI gate**: static scan with no cloud credentials on every pull request, then a Terraform plan evaluated by OPA/Conftest.
+The Terraform implementation defines `hp-resource-group-owner-tag` (custom), `hp-security-baseline` (initiative) and `hp-baseline` (management-group assignment) at `mg-hp-guardrails-lab`. Four built-ins and one custom definition use independent effect parameters. Audit is the starting configuration; only C-02 has a dedicated assignment input (`storage_public_network_effect`), default `Audit`. Other assignment effects are currently explicitly set to Audit. A controlled C-02 Deny rollout is planned.
 
-## Guardrails (from the [scenario control catalog](../../docs/scenario.md#control-catalog))
-
-| Control | Built-in policy (search by display name) | Starting effect |
+| Control | Azure Policy implementation | Static analysis status |
 |---|---|---|
-| C-01 | Require a tag on resource groups (`Owner`) | Audit |
-| C-02 | Storage accounts should disable public network access | Audit → Deny in week 2 |
-| C-03 | Allowed locations | Audit |
-| C-04 | Azure Key Vault should disable public network access | Audit |
-| C-05 | Secure transfer to storage accounts should be enabled | Audit |
+| C-01 — Owner tag | Custom; `ownerTagEffect` | Not validated |
+| C-02 — Storage public network disabled | Built-in; `storagePublicNetworkEffect` | `CKV_AZURE_59` locally validated |
+| C-03 — Allowed locations | Built-in; `allowedLocationsEffect`; `southcentralus` | Not validated |
+| C-04 — Key Vault public network disabled | Built-in; `keyVaultPublicNetworkEffect` | `CKV_AZURE_189` partial coverage; strict alternative pending |
+| C-05 — HTTPS only | Built-in; `secureTransferEffect` | `CKV_AZURE_3` property compatibility unresolved |
 
-Find each definition ID with:
+See [Terraform source](terraform/main.tf), [variables](terraform/variables.tf), [scenario control catalog](../../docs/scenario.md#control-catalog), [ADR-001](ADR-001.md), [ADR-002](ADR-002.md), [current state](../../docs/current-state.md) and [target state](../../docs/target-state.md). Both ADRs remain Proposed; their design is reflected in code but acceptance evidence is incomplete.
+
+## Week 1 — Governance foundation
+
+| Deliverable | Status |
+|---|---|
+| Current and target architecture documents | Present |
+| ADR-001 and ADR-002 | Proposed |
+| Terraform initiative and assignment | Implemented in source; formatting and validation passed |
+| Seeded baseline | November 22 baseline documented in findings register |
+| Effective management-group assignment and inheritance | Live verification required |
+| Azure Policy Audit compliance export | Verify evidence and reconcile actual counts |
+
+## Week 2 — Checkov milestones
+
+| Milestone | Status |
+|---|---|
+| TM-01: Install and pin scanner | Complete |
+| TM-02: Baseline and troubleshooting | Complete as investigation; source coverage issue open |
+| TM-03: C-02 positive/negative fixtures | Complete |
+| TM-04: Configuration, automated assertions and evidence | Complete locally |
+| TM-05.1: CI architecture review | Complete |
+| TM-05.2: Implement Checkov Integration | **Paused before implementation** |
+| TM-06: End-to-end gate validation | Pending |
+
+The merge conflict was resolved and post-merge Terraform and regression tests passed. Last validated technical commit: `49eb797`.
+
+## Local testing
+
+Prerequisites: Bash, Python virtual environment, jq, mktemp and Terraform. Local validation used Python 3.14.4, Checkov 3.4.12, jq 1.8.1, Terraform 1.17.1 and AzureRM 5.14.0. The workflow currently specifies Python 3.12; compatibility with the pinned scanner has not yet been demonstrated in CI. Do not upgrade dependencies without regression testing.
+
+From the repository root:
 
 ```bash
-az policy definition list --query "[?displayName=='Allowed locations'].{name:name, effect:policyRule.then.effect}" -o table
+source .venv/bin/activate
+python -m pip install -r requirements-checkov.txt
+export MODULE_ROOT=modules/01-guardrails-as-code
+export TF_DIR="$MODULE_ROOT/terraform"
+export CKV_PARSE_ERROR_FAIL=true
+bash -n "$MODULE_ROOT/scripts/test-checkov.sh" && \
+  "$MODULE_ROOT/scripts/test-checkov.sh"
 ```
 
-Confirm each definition supports an `effect` parameter with `Audit` and `Deny` before wiring it to the initiative parameter. Some built-ins use a fixed effect or different allowed values.
+Expected: three tests pass; runner exits 0. The intentionally noncompliant fixture and malformed HCL each cause scanner exit 1, for different reasons. The runner validates structured results, not just exit codes.
 
-## Week 1 tasks — Azure Policy in Terraform
+```bash
+terraform -chdir="$TF_DIR" fmt -check -recursive && \
+terraform -chdir="$TF_DIR" init -backend=false -input=false -lockfile=readonly && \
+terraform -chdir="$TF_DIR" validate
+```
 
-- [ ] Draw the **current-state diagram** (`docs/architecture/current-state.md`): three subscriptions, the QuoteFast AWS account, the pipeline with its secret, each finding marked where it lives.
-- [ ] Draw the **target-state diagram** (`docs/architecture/target-state.md`): management groups, where the initiative is assigned, the CI gate, OIDC to Azure and AWS.
-- [ ] Write **ADR-001: assignment scope and enforcement** using the [ADR template](../../docs/templates/adr-template.md): management group vs. subscription, Audit first vs. Deny immediately.
-- [ ] Create `terraform/` with `versions.tf`, `providers.tf`, `backend.tf` (remote state in a storage account you create first, with public access off), `variables.tf`, `main.tf`, `outputs.tf`.
-- [ ] Create a lab management group (for example `mg-hp-guardrails-lab`) and move one sandbox subscription under it.
-- [ ] `azurerm_policy_set_definition` at management-group scope, referencing the five built-ins, with an initiative-level `effect` parameter passed to each.
-- [ ] `azurerm_management_group_policy_assignment` with a clear `non_compliance_message` per guardrail.
-- [ ] Seed violations in a sandbox resource group: a storage account with public network access enabled, a Key Vault with public access, an untagged resource group.
-- [ ] Trigger and capture compliance:
+These commands do not deploy infrastructure. For an investigative source scan:
 
-  ```bash
-  az policy state trigger-scan --resource-group <rg>
-  az policy state summarize --management-group mg-hp-guardrails-lab
-  ```
+```bash
+checkov --config-file "$MODULE_ROOT/.checkov.yml" \
+  --directory "$TF_DIR" --output json
+```
 
-**Done when:** the initiative is assigned at the management group in Audit and compliance shows each seeded violation as NonCompliant.
+The observed source result is zero evaluated resources, zero parsing errors and exit 0. The selected storage check may be nonapplicable to governance-only Terraform; this is not proof of coverage or compliance. Confirm applicability independently before allowing N/A. Never deploy the fixtures under `tests/checkov/`.
 
-## Week 2 tasks — the CI gate
+## CI architecture and remaining work
 
-- [ ] Write Rego rules in `policy/` for C-02 and C-05 against the Terraform plan JSON, with unit tests that pass under `conftest verify`.
-- [ ] Wire [`.github/workflows/guardrails.yml`](../../.github/workflows/guardrails.yml): Checkov static scan, then plan + Conftest.
-- [ ] Open PR #1 with an insecure storage account in Terraform. **It must fail**, with the failing rule named in the log.
-- [ ] Open PR #2 with the compliant version. It must pass.
-- [ ] Flip C-02 to `Deny` through a reviewed PR, then show that a portal or CLI attempt to create a public storage account returns `RequestDisallowedByPolicy`.
+The [workflow](../../.github/workflows/guardrails.yml) defines three jobs: credential-free `static-scan` on PRs and main pushes, Azure-connected `plan-policy` on trusted main pushes, then `deploy` using the `lab` environment. The plan is evaluated by Conftest and its revision/checksums checked before applying. Actual federation, role assignments, approvals and runtime results require verification.
 
-**Done when:** both PR runs and the Deny test are linked in `evidence/`.
+Current CI installs Checkov 3.4.11 and does not run the new regression runner. TM-05.2 must consume the pinned requirements, enable fail-closed parsing, run regression tests, preserve the existing broader source scan scope, implement applicability-aware coverage checks and retain only safe evidence. Do not replace the broader scan with the single C-02 regression configuration without reviewing coverage.
 
-## Design decision to document (an interview question)
+Remaining acceptance criteria:
 
-Running `terraform plan` needs Azure read access, but PR jobs should not hold a deployment identity (see the Module 3 threat model, TM-04). Choose and record one approach:
+- [ ] Integrate and validate Checkov in CI; demonstrate successful and rejected PRs without cloud credentials.
+- [ ] Verify Rego rule coverage and unit tests; demonstrate rejection of an insecure plan.
+- [ ] Confirm required status checks, OIDC trust, role boundaries and environment protections.
+- [ ] Resolve public plan artifact confidentiality before Azure-connected execution.
+- [ ] Verify Audit assignment, seeded compliance and dependent workload connectivity.
+- [ ] Approve C-02 Deny rollout; capture actual `RequestDisallowedByPolicy` and compliant deployment result.
+- [ ] Link CI runs and cloud validation evidence; record residual risks.
 
-1. **Separate plan identity:** a Reader-only federated identity bound to the `pull_request` subject, distinct from the deployer.
-2. **Static-only on PRs:** Checkov on HCL in PRs; plan + Conftest only in the protected `lab` environment before apply.
+## Evidence and engineering findings
 
-Record it as **ADR-002** in `docs/decisions/ADR-002-plan-identity.md` using the [ADR template](../../docs/templates/adr-template.md).
+[Checkov evidence index](evidence/week-02/checkov/README.md) contains the ten local evidence artifacts, including 3/3 automated cases, 26 fixture JSON assertions and six isolated scenarios (one baseline and five faults). [Engineering findings](../../docs/engineering-findings.md) tracks remaining work. [Project status](../../docs/project-status.md) records the pause point.
 
-## Evidence to commit (`evidence/`)
+## Scaling and teardown
 
-- Compliance summary in Audit (seeded violations visible)
-- Failing and passing PR run links
-- `RequestDisallowedByPolicy` output after the Deny flip
-- Conftest output for the insecure plan
-
-## At 200 subscriptions
-
-Answer in this README when done: Harbor & Pine buys two more companies and grows to 200 subscriptions. Where is this initiative assigned in the management-group hierarchy, how do you roll Deny out by cohort, and who approves exemptions?
-
-## Teardown
-
-`terraform destroy` for test resources. Keep the initiative and assignment if Module 2 follows immediately; Module 2 reuses them.
+At 200 subscriptions, use a reviewed management-group hierarchy, deployment cohorts, accountable workload owners and risk-committee-approved, time-bound exemptions. This is a proposed scaling approach; no 200-subscription validation is claimed. Keep the baseline for Module 2 if needed; review a scoped destroy plan before tearing down lab resources. Do not remove shared state or governance resources by accident.
