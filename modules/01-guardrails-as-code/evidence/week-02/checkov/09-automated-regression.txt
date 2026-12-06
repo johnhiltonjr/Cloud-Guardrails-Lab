@@ -1,0 +1,137 @@
+Harbor & Pine Insurance
+Module 01 - Automated Security Regression Testing
+Timestamp: 2026-12-06T17:11:06Z
+Git branch: feature/m1-checkov-static-analysis
+Git commit: 1aa7937ffab73ddd51644573afe208ab97700653
+
+=== Implementation Checksums ===
+19cc6992c3b715d41da39a302286e38f07dad6c0df1a472ecbed78ddbac72ba8  modules/01-guardrails-as-code/.checkov.yml
+5114bdcfef58d19c78a64b46325816d417941e06e7f51d33c4d920b328590962  modules/01-guardrails-as-code/scripts/test-checkov.sh
+d21f8511d00e59dd00a319b6c3eeb75418c482279af6f1cb09ee57f31caec52d  modules/01-guardrails-as-code/tests/checkov/compliant/storage.tf
+6b222aff4f1fe927f0f87edd417c4d1f7e009662d39b880e1dc968d153c6343e  modules/01-guardrails-as-code/tests/checkov/noncompliant/storage.tf
+
+=== Automated Regression Suite ===
+Harbor & Pine Insurance
+Checkov Security Regression Testing
+Module root: /home/john/projects/cloud-guardrails-lab/modules/01-guardrails-as-code
+Configuration: /home/john/projects/cloud-guardrails-lab/modules/01-guardrails-as-code/.checkov.yml
+Test root: /home/john/projects/cloud-guardrails-lab/modules/01-guardrails-as-code/tests/checkov
+Security check: CKV_AZURE_59
+Expected resource: azurerm_storage_account.test
+
+=== Validating prerequisites ===
+[PASS] Required command available: checkov
+[PASS] Required command available: jq
+[PASS] Required command available: mktemp
+[PASS] Checkov version validated: 3.4.12
+[PASS] Checkov configuration exists
+[PASS] Test fixture exists: compliant
+[PASS] Test fixture exists: noncompliant
+
+Prerequisite validation completed successfully.
+
+=== Initializing test workspace ===
+[PASS] Temporary workspace created: /tmp/tmp.e3lYT4UULe
+
+=== Starting security regression test suite ===
+
+=== Executing test: noncompliant ===
+Expected scanner exit code: 1
+Actual scanner exit code: 1
+[PASS] Scanner exit code matches expectation
+[PASS] JSON report generated
+[PASS] JSON report structure validated
+Scan summary:
+{
+  "passed": 0,
+  "failed": 1,
+  "skipped": 0,
+  "parsing_errors": 0,
+  "resource_count": 1,
+  "checkov_version": "3.4.12"
+}
+
+=== Validating scan summary ===
+[PASS] Expected passed check count
+[PASS] Expected failed check count
+[PASS] No skipped checks
+[PASS] No parsing errors
+[PASS] Expected resource coverage
+[PASS] Expected scanner version
+[PASS] Expected scanning framework
+
+=== Validating security control ===
+[PASS] Exactly one expected check result
+[PASS] Expected security check evaluated
+[PASS] Expected resource evaluated
+[PASS] Expected security control result
+[PASS] Expected security property evaluated
+[PASS] Expected Terraform file evaluated
+[PASS] All security assertions passed: noncompliant
+
+=== Executing test: compliant ===
+Expected scanner exit code: 0
+Actual scanner exit code: 0
+[PASS] Scanner exit code matches expectation
+[PASS] JSON report generated
+[PASS] JSON report structure validated
+Scan summary:
+{
+  "passed": 1,
+  "failed": 0,
+  "skipped": 0,
+  "parsing_errors": 0,
+  "resource_count": 1,
+  "checkov_version": "3.4.12"
+}
+
+=== Validating scan summary ===
+[PASS] Expected passed check count
+[PASS] Expected failed check count
+[PASS] No skipped checks
+[PASS] No parsing errors
+[PASS] Expected resource coverage
+[PASS] Expected scanner version
+[PASS] Expected scanning framework
+
+=== Validating security control ===
+[PASS] Exactly one expected check result
+[PASS] Expected security check evaluated
+[PASS] Expected resource evaluated
+[PASS] Expected security control result
+[PASS] Expected security property evaluated
+[PASS] Expected Terraform file evaluated
+[PASS] All security assertions passed: compliant
+
+=== TC-05: Fail-Closed Parsing Test ===
+[PASS] Malformed Terraform fixture generated
+Expected scanner exit code: 1
+Actual scanner exit code: 1
+[PASS] Expected scanner failure detected
+[PASS] Malformed HCL scan report generated
+[PASS] Terraform parsing error confirmed
+[PASS] No resources incorrectly reported as evaluated
+[PASS] Expected scanner version
+Scan summary:
+{
+  "passed": 0,
+  "failed": 0,
+  "skipped": 0,
+  "parsing_errors": 1,
+  "resource_count": 0,
+  "checkov_version": "3.4.12"
+}
+[PASS] Fail-closed parsing regression test passed
+
+==========================================
+SECURITY REGRESSION TEST RESULTS
+==========================================
+Control: C-02
+Check: CKV_AZURE_59
+Scanner safeguard: Fail-Closed Parsing
+Test cases executed: 3
+Test cases passed: 3
+Test cases failed: 0
+Overall result: PASS
+==========================================
+Test runner exit code: 0

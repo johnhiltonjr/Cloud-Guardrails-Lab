@@ -1,0 +1,116 @@
+Harbor & Pine Insurance
+TM-04 - Checkov Configuration Validation
+Timestamp: 2026-12-04T16:04:41Z
+Git commit: 1aa7937ffab73ddd51644573afe208ab97700653
+
+=== Scanner Version ===
+3.4.12
+
+=== Configuration File ===
+# Harbor & Pine Insurance
+# Module 01 - Guardrails as Code
+# Static Analysis Security Configuration
+#
+# Control mapping:
+# C-02: CKV_AZURE_59
+#
+# Required runtime environment:
+# CKV_PARSE_ERROR_FAIL=true
+
+framework:
+  - terraform
+
+check:
+  - CKV_AZURE_59
+
+soft-fail: false
+
+=== Effective Configuration ===
+Command Line Args:   --config-file modules/01-guardrails-as-code/.checkov.yml --show-config
+Config File (modules/01-guardrails-as-code/.checkov.yml):
+  framework:         ['terraform']
+  check:             ['CKV_AZURE_59']
+  soft-fail:         False
+Defaults:
+  --branch:          master
+  --external-modules-download-path:.external_modules
+  --evaluate-variables:True
+  --secrets-scan-file-type:[]
+  --block-list-secret-scan:[]
+  --summary-position:top
+  --mask:            []
+  --secrets-history-timeout:12h
+  --custom-tool-name:Checkov
+
+
+=== Fail-Closed Configuration ===
+true
+
+=== TC-04A - Noncompliant Configuration ===
+
+
+       _               _
+   ___| |__   ___  ___| | _______   __
+  / __| '_ \ / _ \/ __| |/ / _ \ \ / /
+ | (__| | | |  __/ (__|   < (_) \ V /
+  \___|_| |_|\___|\___|_|\_\___/ \_/
+
+By Prisma Cloud | version: 3.4.12 
+Update available 3.4.12 -> 3.4.14
+Run pip3 install -U checkov to update 
+
+
+terraform scan results:
+
+Passed checks: 0, Failed checks: 1, Skipped checks: 0
+
+Check: CKV_AZURE_59: "Ensure that Storage accounts disallow public access"
+	FAILED for resource: azurerm_storage_account.test
+	File: /storage.tf:5-21
+	Guide: https://docs.prismacloud.io/en/enterprise-edition/policy-reference/azure-policies/azure-networking-policies/ensure-that-storage-accounts-disallow-public-access
+
+		5  | resource "azurerm_storage_account" "test" {
+		6  |   name                     = "sthpcheckovtest01"
+		7  |   resource_group_name      = "rg-hp-checkov-test"
+		8  |   location                 = "southcentralus"
+		9  |   account_tier             = "Standard"
+		10 |   account_replication_type = "LRS"
+		11 | 
+		12 |   public_network_access_enabled   = true
+		13 |   allow_nested_items_to_be_public = false
+		14 |   https_traffic_only_enabled      = true
+		15 |   min_tls_version                 = "TLS1_2"
+		16 | 
+		17 |   tags = {
+		18 |     Owner       = "CloudSecurity"
+		19 |     Environment = "Test"
+		20 |   }
+		21 | }
+
+
+Exit code: 1
+
+=== TC-04B - Compliant Configuration ===
+
+
+       _               _
+   ___| |__   ___  ___| | _______   __
+  / __| '_ \ / _ \/ __| |/ / _ \ \ / /
+ | (__| | | |  __/ (__|   < (_) \ V /
+  \___|_| |_|\___|\___|_|\_\___/ \_/
+
+By Prisma Cloud | version: 3.4.12 
+Update available 3.4.12 -> 3.4.14
+Run pip3 install -U checkov to update 
+
+
+terraform scan results:
+
+Passed checks: 1, Failed checks: 0, Skipped checks: 0
+
+Check: CKV_AZURE_59: "Ensure that Storage accounts disallow public access"
+	PASSED for resource: azurerm_storage_account.test
+	File: /storage.tf:5-21
+	Guide: https://docs.prismacloud.io/en/enterprise-edition/policy-reference/azure-policies/azure-networking-policies/ensure-that-storage-accounts-disallow-public-access
+
+Exit code: 0
