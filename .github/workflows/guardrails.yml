@@ -93,7 +93,7 @@ jobs:
             > ci-evidence/checkov-source.json || rc=$?
 
           # Counts only; the full report stays off the public log
-          jq -c 'if type == "array" then .[0] else . end | (.summary // .)' \
+          jq -c 'if type == "array" then .[0] else . end | {summary: (.summary // .), failed_check_ids: ([.results.failed_checks[]?.check_id] | unique)}' \
             ci-evidence/checkov-source.json
           exit "${rc:-0}"
 
