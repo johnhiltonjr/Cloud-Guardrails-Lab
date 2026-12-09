@@ -57,7 +57,7 @@ jobs:
       - name: Install security scanning dependencies
         shell: bash
         run: |
-          python -m pip install -r requirements-checkov.txt
+          python -m pip install -r requirements-checkov.txt -r requirements-dev.txt
           python -m pip check
 
       - name: Verify security scanning environment
@@ -96,6 +96,22 @@ jobs:
           jq -c 'if type == "array" then .[0] else . end | (.summary // .)' \
             ci-evidence/checkov-source.json
           exit "${rc:-0}"
+
+      - name: Validator unit tests
+        shell: bash
+        run: python -m pytest -q "$MODULE_ROOT/tests/validator"
+
+      - name: C-02 coverage decision
+        shell: bash
+        run: |
+          set -euo pipefail
+          rc=0
+          out="$(python "$MODULE_ROOT/scripts/validate-scan-coverage.py" \
+            --directory "$TF_DIR" \
+            --report ci-evidence/checkov-source.json)" || rc=$?
+          # Decision summary only
+          jq -c '.coverage | {decision, violations, out_of_scope}' <<<"$out"
+          exit "$rc"
 
       - name: Rego unit tests
         run: |
