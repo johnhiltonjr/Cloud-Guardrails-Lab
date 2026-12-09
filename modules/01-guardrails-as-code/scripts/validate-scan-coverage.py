@@ -5,8 +5,8 @@ Harbor & Pine Insurance
 Module 01 - Guardrails as Code
 Terraform Security Coverage Validation
 
-Version: 0.2.0
-Milestone: TM-05.2.6.2
+Version: 0.3.0
+Scope: C-02 coverage decision (exit 0 ACCEPT, 1 REJECT, 2 invalid input)
 
 Purpose:
     Discover Terraform resource declarations as the
@@ -21,7 +21,7 @@ from pathlib import Path
 import hcl2
 
 
-VERSION = "0.2.0"
+VERSION = "0.3.0"
 
 
 def discover_resources(tf_dir: Path) -> list[dict]:
@@ -220,6 +220,63 @@ def normalize_checkov_report(report_path: Path) -> dict:
     }
 
 
+# C-02: storage accounts must disable public network access.
+# Lean by design (lab right-sizing standard): one control, one validated check.
+REQUIRED_CHECKS = {
+    "azurerm_storage_account": [("C-02", "CKV_AZURE_59")],
+}
+
+
+def evaluate_coverage(resources: list[dict], checkov: dict) -> dict:
+    """
+    Decide whether every in-scope resource has a passing required check.
+
+    Pure function: no file or network access, so it is unit-testable
+    with plain dictionaries. A required check that is absent, skipped
+    or failed causes REJECT (fail closed).
+    """
+
+    outcome = {}
+
+    for status in ("passed", "failed", "skipped"):
+        for check in checkov["results"][f"{status}_checks"]:
+            key = (check["check_id"], check["resource"])
+            if key in outcome:
+                raise ValueError(f"Duplicate check result: {key}")
+            outcome[key] = status
+
+    findings = []
+    out_of_scope = []
+
+    for resource in resources:
+        required = REQUIRED_CHECKS.get(resource["resource_type"])
+
+        if required is None:
+            out_of_scope.append(resource["address"])
+            continue
+
+        for control, check_id in required:
+            findings.append({
+                "control": control,
+                "resource": resource["address"],
+                "check_id": check_id,
+                "status": outcome.get((check_id, resource["address"]), "missing"),
+            })
+
+    violations = [f for f in findings if f["status"] != "passed"]
+
+    return {
+        "decision": "REJECT" if violations else "ACCEPT",
+        "findings": findings,
+        "violations": violations,
+        "out_of_scope": out_of_scope,
+        "out_of_scope_note": (
+            "Not evaluated for C-02 by Checkov. Not a compliance claim; "
+            "governance resources are validated by Rego and Azure Policy."
+        ),
+    }
+
+
 def main() -> int:
     """Execute resource discovery."""
 
@@ -260,10 +317,13 @@ def main() -> int:
         }
 
         if args.report is not None:
-            report["stage"] = "report_normalization"
-            report["checkov"] = normalize_checkov_report(
-                args.report
-            )
+            normalized = normalize_checkov_report(args.report)
+            coverage = evaluate_coverage(resources, normalized)
+            report["stage"] = "coverage_decision"
+            report["checkov"] = normalized
+            report["coverage"] = coverage
+            print(json.dumps(report, indent=2))
+            return 0 if coverage["decision"] == "ACCEPT" else 1
 
         print(json.dumps(report, indent=2))
 
