@@ -15,8 +15,10 @@ concurrency:
   cancel-in-progress: false
 
 env:
+  MODULE_ROOT: modules/01-guardrails-as-code
   TF_DIR: modules/01-guardrails-as-code/terraform
   POLICY_DIR: modules/01-guardrails-as-code/policy
+  CKV_CONFIG: modules/01-guardrails-as-code/.checkov.yml
   TF_VERSION: "1.17.1"
   CONFTEST_IMAGE: openpolicyagent/conftest:v0.71.1
   TF_IN_AUTOMATION: "true"
@@ -27,7 +29,8 @@ jobs:
     name: Static checks and policy tests
     runs-on: ubuntu-latest
     timeout-minutes: 20
-
+    env:
+      CKV_PARSE_ERROR_FAIL: "true"
     steps:
       - uses: actions/checkout@v4
 
@@ -46,14 +49,69 @@ jobs:
           terraform init -backend=false -input=false -lockfile=readonly
           terraform validate
 
-      - uses: actions/setup-python@v5
+      - name: Configure Python runtime
+        uses: actions/setup-python@v5
         with:
           python-version: "3.12"
 
-      - name: Checkov
+      - name: Install security scanning dependencies
+        shell: bash
         run: |
-          python -m pip install --quiet checkov==3.4.11
-          checkov -d "$TF_DIR" --framework terraform --compact
+          python -m pip install -r requirements-checkov.txt -r requirements-dev.txt
+          python -m pip check
+
+      - name: Verify security scanning environment
+        shell: bash
+        run: |
+          python --version
+          checkov --version
+          jq --version
+
+          test "$CKV_PARSE_ERROR_FAIL" = "true"
+
+      - name: Execute Checkov security regression suite
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          mkdir -p ci-evidence
+
+          "$MODULE_ROOT/scripts/test-checkov.sh" \
+            2>&1 | tee ci-evidence/checkov-regression.txt
+
+      - name: Scan deployable Terraform source
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          mkdir -p ci-evidence
+
+          checkov \
+            --config-file "$MODULE_ROOT/.checkov-source.yml" \
+            --directory "$TF_DIR" \
+            --output json \
+            > ci-evidence/checkov-source.json || rc=$?
+
+          # Counts only; the full report stays off the public log
+          jq -c 'if type == "array" then .[0] else . end | {summary: (.summary // .), failed_check_ids: ([.results.failed_checks[]?.check_id] | unique)}' \
+            ci-evidence/checkov-source.json
+          exit "${rc:-0}"
+
+      - name: Validator unit tests
+        shell: bash
+        run: python -m pytest -q "$MODULE_ROOT/tests/validator"
+
+      - name: C-02 coverage decision
+        shell: bash
+        run: |
+          set -euo pipefail
+          rc=0
+          out="$(python "$MODULE_ROOT/scripts/validate-scan-coverage.py" \
+            --directory "$TF_DIR" \
+            --report ci-evidence/checkov-source.json)" || rc=$?
+          # Decision summary only
+          jq -c '.coverage | {decision, violations, out_of_scope}' <<<"$out"
+          exit "$rc"
 
       - name: Rego unit tests
         run: |
@@ -112,7 +170,6 @@ jobs:
 
           terraform plan -input=false -lock-timeout=5m -out=tfplan
           terraform show -json tfplan > plan.json
-          terraform show -no-color tfplan > plan.txt
 
       - name: Evaluate saved plan with Conftest
         run: |
@@ -130,13 +187,14 @@ jobs:
           printf '%s\n' "$GITHUB_SHA" > revision.txt
           sha256sum tfplan .terraform.lock.hcl > plan.sha256
 
+      # Residual risk (Module 3): the binary tfplan remains readable via
+      # 'terraform show' by anyone able to download run artifacts.
       - name: Upload checked plan
         uses: actions/upload-artifact@v4
         with:
           name: checked-plan-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
             ${{ env.TF_DIR }}/tfplan
-            ${{ env.TF_DIR }}/plan.txt
             ${{ env.TF_DIR }}/revision.txt
             ${{ env.TF_DIR }}/plan.sha256
           if-no-files-found: error
