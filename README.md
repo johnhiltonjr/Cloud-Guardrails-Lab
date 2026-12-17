@@ -1,4 +1,18 @@
-# Cloud Guardrails Lab — Azure + AWS
+# Cloud Governance & Platform Security — Azure + AWS
+
+**Harbor & Pine Insurance — Enterprise Architecture Program**
+
+Part of the [Enterprise Security Architecture Portfolio](https://github.com/johnhiltonjr/cloud-security-architecture-portfolio).
+
+This workstream establishes the cloud governance and platform
+security foundations that support Harbor & Pine's Enterprise
+Connectivity & Digital Workplace and Data Security &
+Information Protection initiatives.
+
+**Primary pillar:** Cloud Security Architecture & Engineering
+
+**Supporting pillar:** Leadership, Governance and Technical Leadership
+
 
 **John Hilton Jr.** · Cloud Security Engineer · [LinkedIn](https://www.linkedin.com/in/johnhilton1/)
 
