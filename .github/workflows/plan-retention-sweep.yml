@@ -1,0 +1,47 @@
+name: plan-retention-sweep
+
+# Removes plans that never reached cleanup, such as a deployment left waiting
+# for approval. 18 h threshold + 4 h interval leaves about 2 h for a late start.
+# Set the repository variable PLAN_HANDOFF_ENABLED=true once plan storage exists.
+on:
+  schedule:
+    - cron: "23 */4 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  sweep:
+    if: vars.PLAN_HANDOFF_ENABLED == 'true' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      PLAN_STORAGE_ACCOUNT: ${{ secrets.PLAN_STORAGE_ACCOUNT }}
+      PLAN_CONTAINER: tfplans
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: azure/login@v2
+        with:
+          client-id: ${{ vars.AZURE_PLAN_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Delete expired plans
+        run: |
+          : "${PLAN_STORAGE_ACCOUNT:?Missing PLAN_STORAGE_ACCOUNT}"
+          account=(--auth-mode login --only-show-errors
+            --account-name "$PLAN_STORAGE_ACCOUNT" --container-name "$PLAN_CONTAINER")
+          az storage blob list "${account[@]}" --num-results "*" \
+            --query "[].{name:name, created:properties.creationTime}" \
+            --output json > "$RUNNER_TEMP/blobs.json"
+          python3 modules/01-guardrails-as-code/scripts/plan_handoff.py expired \
+            "$RUNNER_TEMP/blobs.json" --min-age-hours 18 > "$RUNNER_TEMP/expired.txt"
+          while IFS= read -r name; do
+            az storage blob delete "${account[@]}" --name "$name" --output none
+          done < "$RUNNER_TEMP/expired.txt"
+          echo "Expired plans deleted: $(wc -l < "$RUNNER_TEMP/expired.txt")"

@@ -78,7 +78,7 @@ The observed source result is zero evaluated resources, zero parsing errors and 
 
 ## CI architecture and remaining work
 
-The [workflow](../../.github/workflows/guardrails.yml) defines three jobs: credential-free `static-scan` on PRs and main pushes, Azure-connected `plan-policy` on trusted main pushes, then `deploy` using the `lab` environment. The plan is evaluated by Conftest and its revision/checksums checked before applying. Actual federation, role assignments, approvals and runtime results require verification.
+The [workflow](../../.github/workflows/guardrails.yml) defines four jobs: credential-free `static-scan` on PRs and main pushes; Azure-connected `plan-policy`, started manually from main; `deploy`, only when requested, using the `lab` environment; and `cleanup`, which deletes the plan. The plan is evaluated by Conftest, handed over through private storage, and checked for digest, age and provenance before applying ([ADR-CGPS-001](../../docs/adr/ADR-CGPS-001-plan-handoff-protection.md)). Actual federation, role assignments, approvals and runtime results require verification.
 
 Current CI installs Checkov 3.4.11 and does not run the new regression runner. TM-05.2 must consume the pinned requirements, enable fail-closed parsing, run regression tests, preserve the existing broader source scan scope, implement applicability-aware coverage checks and retain only safe evidence. Do not replace the broader scan with the single C-02 regression configuration without reviewing coverage.
 
