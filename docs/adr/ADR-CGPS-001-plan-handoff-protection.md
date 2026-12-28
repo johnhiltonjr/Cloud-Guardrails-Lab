@@ -1,7 +1,7 @@
 # ADR-CGPS-001 — Hand Terraform plans over through dedicated private storage
 
-**Status:** Design direction accepted December 27, 2026. Implementation, resource creation, RBAC and deployment are not yet authorized.
-**Version / date:** 0.2, December 27, 2026 (replaces proposal 0.1)
+**Status:** Design direction accepted December 27, 2026. Workflow implemented in PR #5. Resource creation, RBAC changes and deployment are not yet authorized.
+**Version / date:** 0.3, December 28, 2026
 **Relates to:** ADR-002 (pipeline identities), C-02, Module 1 PR #5
 
 ## Context
@@ -54,12 +54,17 @@ Both integrity checks are needed. The attestation proves which workflow and comm
 | # | Gate | Status |
 |---|---|---|
 | 1 | Design direction accepted | Met, December 27, 2026 |
-| 2 | Synthetic-plan tests pass in pull request CI | Open: pass locally with OpenTofu 1.10.6; CI uses Terraform 1.17.1 |
-| 3 | December 17 `main` run inspected; any waiting deployment rejected | Open |
-| 4 | `lab` environment: required reviewer, `main` only | Open |
-| 5 | Plan and deploy role assignments recorded | Open |
+| 2 | Synthetic-plan tests pass in pull request CI | Met: run 52301123985, Terraform 1.17.1 |
+| 3 | Earlier `main` runs inspected; any waiting deployment rejected | Met: none waiting, nothing deployed; public logs containing plan output deleted |
+| 4 | `lab` environment: required reviewer, `main` only | Met: confirmed by API; administrator bypass off |
+| 5 | Plan and deploy role assignments recorded | Met: see below |
 
-Before the first deployment, not before merge: create plan storage and its two role assignments (separate approval), then complete one plan-only run and read its public log. That run is the first proof with a real plan.
+| Identity | Lab management group | Terraform state container |
+|---|---|---|
+| Plan | Reader | Storage Blob Data Contributor (state locking needs write) |
+| Deploy | Resource Policy Contributor | Storage Blob Data Contributor |
+
+Before the first deployment, not before merge: correct the deploy identity's federated credential, which doesn't yet match this environment; create plan storage and its two role assignments (separate approval), then complete one plan-only run and read its public log. That run is the first proof with a real plan.
 
 ## Revisit when
 
