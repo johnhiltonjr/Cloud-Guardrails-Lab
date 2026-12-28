@@ -66,3 +66,5 @@ modules/01-guardrails-as-code/seed/.seed-suffix
 # Tool installers
 aws/
 awscliv2.zip
+__pycache__/
+ci-evidence/
