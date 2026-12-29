@@ -1,8 +1,8 @@
 # Module 01 — Guardrails as Code and the CI Gate
 
-**Weeks 1–2 · Status: In progress · Checkpoint: TM-05.2 (December 6, 2026)**
+**Weeks 1–2 · Status: CI gate complete; Azure deployment pending (December 29, 2026)**
 
-Objective: prevent recurrence of scenario findings F-1, F-3 and F-4 through inherited Azure governance, static analysis and checked-plan deployment. Local C-02 validation is complete; cloud enforcement and end-to-end CI proof are pending.
+Objective: prevent recurrence of scenario findings F-1, F-3 and F-4 through inherited Azure governance, static analysis and checked-plan deployment. The credential-free CI gate runs on every pull request; cloud enforcement and an end-to-end deployment are pending.
 
 ## Design and traceability
 
@@ -80,7 +80,7 @@ The observed source result is zero evaluated resources, zero parsing errors and 
 
 The [workflow](../../.github/workflows/guardrails.yml) defines four jobs: credential-free `static-scan` on PRs and main pushes; Azure-connected `plan-policy`, started manually from main; `deploy`, only when requested, using the `lab` environment; and `cleanup`, which deletes the plan. The plan is evaluated by Conftest, handed over through private storage, and checked for digest, age and provenance before applying ([ADR-CGPS-001](../../docs/adr/ADR-CGPS-001-plan-handoff-protection.md)). Actual federation, role assignments, approvals and runtime results require verification.
 
-Current CI installs Checkov 3.4.11 and does not run the new regression runner. TM-05.2 must consume the pinned requirements, enable fail-closed parsing, run regression tests, preserve the existing broader source scan scope, implement applicability-aware coverage checks and retain only safe evidence. Do not replace the broader scan with the single C-02 regression configuration without reviewing coverage.
+CI installs the pinned Checkov 3.4.12 with fail-closed parsing, runs the regression suite, scans the Terraform source, records a C-02 coverage decision, and runs the validator, plan handoff and Rego tests. The source scan and the single-control regression use separate configurations; keep them separate.
 
 Remaining acceptance criteria:
 

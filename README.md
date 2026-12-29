@@ -16,9 +16,13 @@ Information Protection initiatives.
 
 **John Hilton Jr.** · Cloud Security Engineer · [LinkedIn](https://www.linkedin.com/in/johnhilton1/)
 
-**Status as of December 6, 2026:** Module 1 local Checkov validation complete; technical development paused at **TM-05.2 — Implement Checkov Integration**. Target lab completion: January 7, 2027.
+**Status as of December 29, 2026**
 
-[Project status](docs/project-status.md) · [Engineering findings](docs/engineering-findings.md) · [Validation evidence](modules/01-guardrails-as-code/evidence/week-02/checkov/README.md)
+- **Working:** every pull request runs Terraform checks, Checkov, Rego policy tests and 16 Python tests without cloud credentials. Deployment can only be started manually, from `main`, and needs approval.
+- **Not proven yet:** nothing has been deployed to Azure by this pipeline, so no control here is claimed as enforced.
+- **Next:** integrate the Module 2 just-in-time access work, planned for January 7, 2027.
+
+[Plan handoff decision (ADR-CGPS-001)](docs/adr/ADR-CGPS-001-plan-handoff-protection.md) · [CI workflow](.github/workflows/guardrails.yml) · [Checkov evidence](modules/01-guardrails-as-code/evidence/week-02/checkov/README.md) · [Engineering findings](docs/engineering-findings.md) and [project status](docs/project-status.md) (December 6 checkpoints, update pending)
 
 ## Why I'm building this
 
@@ -49,11 +53,15 @@ The credential finding is modeled, not evidence of a leaked credential. Scenario
 flowchart TD
     PR[Pull request] --> S[Credential-free static checks and Rego tests]
     S --> M[Reviewed merge to main]
-    M --> P[Trusted main: Terraform plan and Conftest]
+    M --> W[Manual start from main]
+    W --> P[Terraform plan and Conftest]
     P --> G{Plan evaluation passes}
     G -->|No| B[Block deployment]
-    G -->|Yes| A[Lab environment approval]
-    A --> D[Apply same checked plan]
+    G -->|Yes| H[Private plan storage, digest and signed attestation]
+    H --> A[Lab environment approval]
+    A --> K[Verify digest, age and origin]
+    K --> D[Apply same checked plan]
+    D --> X[Delete plan]
     P -.-> I[OIDC planning identity]
     D -.-> J[OIDC deployment identity]
     D --> AZ[Azure management-group policy baseline]
@@ -61,25 +69,28 @@ flowchart TD
     AWS[QuoteFast AWS guardrails: future module] -.-> E
 ```
 
-This diagram represents the intended workflow and existing job structure, not proof that the Azure-connected jobs or approval protections have been successfully exercised. The new Checkov regression suite is locally validated but not yet wired into CI.
+The credential-free checks run on every pull request. The `lab` environment requires a reviewer, accepts only `main` and allows no administrator bypass. The steps after the manual start are implemented and tested with synthetic plans, but haven't run in Azure in this form.
+
+**Why the workflow changed in December 2026:** the first version published Terraform plans in this public repository's logs and started a deployment on every push to `main`. Review found the exposure, the public logs were deleted, and the handoff was redesigned. [ADR-CGPS-001](docs/adr/ADR-CGPS-001-plan-handoff-protection.md) records the options, trade-offs and remaining risks.
 
 | Capability | Implementation status |
 |---|---|
 | Management-group Azure Policy baseline | Terraform code: one custom definition, four built-ins, independent effects; live assignment verification pending |
 | Progressive enforcement | Audit-first design; C-02 Deny rollout and rejection evidence pending |
-| Static analysis | Checkov 3.4.12 pinned; C-02 local validation complete |
-| Security regression automation | Bash and jq harness; 3/3 automated tests passed |
+| Static analysis | Checkov 3.4.12 pinned and running in CI; C-02 fixtures and source coverage decision checked |
+| Security regression automation | Runs in CI: Checkov regression suite, 6 Rego tests, 5 coverage validator tests and 11 plan handoff tests |
 | Fault injection | Baseline plus five negative scenarios validated manually |
-| CI plan evaluation | Conftest workflow steps exist; end-to-end evidence pending |
-| Secretless deployment | Separate OIDC job configuration exists; roles, federation and protections require validation |
+| CI plan evaluation | Conftest passed on real Azure plans in earlier `main` runs; not yet run in the redesigned workflow |
+| Secretless deployment | Planning identity has signed in to Azure through OIDC. Deployment identity sign-in fails and needs a credential correction. Roles are recorded in ADR-CGPS-001 |
+| Plan handoff protection | Implemented and tested with synthetic plans; private plan storage not created yet |
 | Remediation and AWS translation | In progress / planned by module |
 
 ## Modules
 
 | Module | Purpose | Status |
 |---|---|---|
-| [01 — Guardrails as Code](modules/01-guardrails-as-code/) | Prevent recurring configuration violations | In progress; paused at TM-05.2 |
-| [02 — Detect and Remediate](modules/02-detect-and-remediate/) | Remediate existing violations and govern exceptions | In progress on separate feature branch; JIT v0.7.1 checkpoint |
+| [01 — Guardrails as Code](modules/01-guardrails-as-code/) | Prevent recurring configuration violations | CI gate complete; Azure deployment and Deny rollout pending |
+| [02 — Detect and Remediate](modules/02-detect-and-remediate/) | Remediate existing violations and govern exceptions | JIT access v0.7.1 developed on a separate branch; integration planned for January 7, 2027 |
 | [03 — Secretless Pipelines](modules/03-secretless-pipelines/) | Harden pipeline identity and supply chain | Planned; foundational OIDC workflow exists |
 | [04 — AWS Translation](modules/04-aws-translation/) | Translate control intent into AWS | Planned |
 | [05 — Onboarding Standard](modules/05-onboarding-standard/) | Security review standard and executive memo | Planned |
@@ -93,22 +104,24 @@ This diagram represents the intended workflow and existing job structure, not pr
 | [Control catalog](docs/scenario.md#control-catalog) and [findings register](docs/findings-register.md) | Requirements and baseline traceability documented |
 | [ADR-001 — Assignment scope and enforcement](modules/01-guardrails-as-code/ADR-001.md) | Proposed; design reflected in Terraform |
 | [ADR-002 — Federated pipeline identities](modules/01-guardrails-as-code/ADR-002.md) | Proposed; workflow structure reflects design |
+| [ADR-CGPS-001 — Plan handoff protection](docs/adr/ADR-CGPS-001-plan-handoff-protection.md) | Design accepted; workflow implemented; Azure resources not created |
 | Before/after compliance record | Baseline documented; after evidence pending |
 | Exception rule, pipeline threat model, ADR-003 | Planned / status not verified |
 | Azure–AWS control mapping, onboarding standard, executive memo | Planned |
 
-## Reproduce local C-02 validation
+## Reproduce the checks locally
 
-From the repository root on the Module 1 feature branch, with Python, Bash and jq available:
+From the repository root on `main`, with Python, Bash, jq and Terraform available:
 
 ```bash
 python -m venv .venv
 source .venv/bin/activate
-python -m pip install -r requirements-checkov.txt
+python -m pip install -r requirements-checkov.txt -r requirements-dev.txt
 modules/01-guardrails-as-code/scripts/test-checkov.sh
+python -m pytest -q modules/01-guardrails-as-code/tests/validator modules/01-guardrails-as-code/tests/plan_handoff
 ```
 
-The fixtures are deliberately insecure or compliant test inputs. Never deploy them. See the [Module 1 guide](modules/01-guardrails-as-code/README.md) for runtime limitations and evidence.
+No Azure access is needed. The fixtures are deliberately insecure or compliant test inputs. Never deploy them. See the [Module 1 guide](modules/01-guardrails-as-code/README.md) for runtime limitations and evidence.
 
 ## Repository operating standards
 
